@@ -1,0 +1,24 @@
+{
+  "name": "spatial-dimensions-viz",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Turn, slice and invert four-dimensional objects and watch their 3D projections.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.180.0",
+    "typescript": "5.9",
+    "vite": "^6.4.6",
+    "vitest": "^3.2.7"
+  }
+}
