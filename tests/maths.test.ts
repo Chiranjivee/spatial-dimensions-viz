@@ -178,7 +178,7 @@ describe('catalogue', () => {
       const s = item.build(defaultParams(item));
       const p = s.polytope ? s.polytope.verts.flat() : (s.surface?.position ?? s.segments?.ends);
       if (!p) {
-        expect(FIELD_INSIDE[s.field!.key]).toBeTypeOf('function');
+        if (!s.solid) expect(FIELD_INSIDE[s.field!.key]).toBeTypeOf('function');
         continue;
       }
       let far = 0;

@@ -11,6 +11,8 @@ export interface PanelActions {
   image(): void;
   model(): void;
   link(): void;
+  /** The person changed a setting by hand. `blocked` says what stopped it short. */
+  edited(blocked?: string): void;
 }
 
 const percent = (v: number) => `${Math.round(v * 100)}%`;
@@ -32,7 +34,13 @@ export function panel(store: Store, act: PanelActions) {
     shapeBox.replaceChildren();
     const specs = ITEMS.get(id)?.params ?? [];
     shapeSection.hidden = !specs.length;
-    const put = (key: string, v: ParamValue) => set({ params: { ...store.state.params, [key]: v, ...OPTION_SETS[`${id}.${key}`]?.[String(v)] } });
+    const put = (key: string, v: ParamValue) => {
+      const from = store.state.params;
+      const to = { ...from, [key]: v, ...OPTION_SETS[`${id}.${key}`]?.[String(v)] };
+      const limit = ITEMS.get(id)?.limit?.(from, to);
+      act.edited(limit?.blocked);
+      set({ params: limit?.params ?? to });
+    };
     for (const p of specs) {
       const value = store.state.params[p.key];
       if (p.type === 'range') {
@@ -153,7 +161,8 @@ export function panel(store: Store, act: PanelActions) {
     sync(st: AppState, shape: Shape | null) {
       if (builtFor !== st.item) buildParams(st.item);
       for (const [k, f] of syncers) f(st.params[k] as never);
-      const field = !!shape?.field;
+      // Marched solids have no projection, unless they come with a mesh as well.
+      const field = !!shape?.field && !shape.solid;
       const flat = st.view === 'slice';
       view.sync(st.view);
       view.el.hidden = field;
@@ -162,7 +171,8 @@ export function panel(store: Store, act: PanelActions) {
       projection.el.hidden = field || flat;
       eye.sync(st.eye);
       eye.el.hidden = field || flat || st.projection !== 'perspective';
-      const solidCentre = field && ['julia', 'juliabrot', 'gyroid'].includes(shape!.field!.key);
+      const solidCentre = !!shape?.field?.coversCentre;
+      (projection.inputs[2].parentElement as HTMLElement).hidden = !!shape?.solid;
       inside.sync(st.invert);
       inside.el.hidden = solidCentre;
       noInvert.hidden = !solidCentre;
@@ -174,17 +184,19 @@ export function panel(store: Store, act: PanelActions) {
       corners.sync(st.corners);
       corners.el.hidden = !shape?.polytope;
       faces.sync(st.faces);
-      const sheets = !!(shape?.surface || shape?.polytope?.faces.length);
+      const sheets = !!(shape?.surface || shape?.solid || shape?.polytope?.faces.length);
       faces.el.hidden = !sheets || flat;
-      parts.hidden = field;
+      const wires = !!(shape?.polytope || shape?.segments);
+      parts.hidden = field || !wires;
       thickness.sync(st.thickness);
-      thickness.el.hidden = field;
+      thickness.el.hidden = field || !wires;
       opacity.sync(st.opacity);
-      opacity.el.hidden = field || flat || !sheets || !st.faces;
+      opacity.el.hidden = field || !sheets || !st.faces || (flat && !shape?.solid?.seeThrough);
       shrink.sync(st.shrink);
       shrink.el.hidden = field || flat || !shape?.polytope?.cells.length;
       colour.sync(st.colour);
-      (colour.inputs[2].parentElement as HTMLElement).hidden = field;
+      (colour.inputs[2].parentElement as HTMLElement).hidden = !!shape?.field;
+      colour.inputs[1].nextElementSibling!.textContent = shape?.solid ? 'Real colours' : 'Parts';
       lights.sync(st.theme === 'dark');
       floor.sync(st.floor);
     },

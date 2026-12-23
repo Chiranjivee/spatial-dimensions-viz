@@ -1,3 +1,5 @@
+import type { Everyday } from './everyday';
+
 /** A finite set of flat cells in 4D: vertices, edges, 2D faces and 3D cells. */
 export interface Polytope {
   verts: number[][];
@@ -20,6 +22,8 @@ export interface SurfaceMesh {
   /** cos and sin of the hue angle, then a value that is negative where the surface is cut away. */
   tint: Float32Array; // 3 per vertex
   index: Uint32Array;
+  /** Runs of the index that each lie at one depth in w, so they can be shown or hidden singly. */
+  sheets?: { start: number; count: number; w: number; firstVertex: number; vertices: number; moves: boolean }[];
 }
 
 /** Straight segments in 4D, drawn as tubes. */
@@ -39,6 +43,8 @@ export interface Field {
   bound: number;
   /** Safety factor on each marching step. */
   step: number;
+  /** The solid holds the centre, so inverting it would fill all of space. */
+  coversCentre?: boolean;
 }
 
 export interface Count {
@@ -57,6 +63,8 @@ export interface Shape {
   /** 4 per point. */
   points?: { position: Float32Array; tint: Float32Array };
   field?: Field;
+  /** A field that also has real colours and, for projections, a mesh. */
+  solid?: Everyday;
   /** Multiplies edge thickness; dense objects need finer lines. */
   fineness?: number;
 }

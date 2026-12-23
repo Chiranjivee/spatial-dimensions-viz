@@ -1,10 +1,11 @@
 import { identity, PLANES, rotatePlane } from '../math/mat4d';
 import { project, toView4, type View4 } from '../math/view4d';
 import { defaultParams, ITEMS } from '../shapes/catalog';
+import type { Everyday } from '../shapes/everyday';
 import { FIELD_INSIDE } from '../shapes/fields';
 
-/** Lines are x, y, x, y, w per segment; fields are a square of 0–1 values. */
-export type Thumb = { id: string; lines?: Float32Array; field?: Float32Array };
+/** Lines are x, y, x, y, w per segment; fields are a square of 0–1 values; pictures are RGBA. */
+export type Thumb = { id: string; lines?: Float32Array; field?: Float32Array; picture?: Uint8ClampedArray<ArrayBuffer> };
 
 const LIGHTER: Record<string, Record<string, string | number>> = {
   omni: { diagram: '4,3,3:1111' },
@@ -25,6 +26,11 @@ self.onmessage = (e: MessageEvent<string>) => {
   rotatePlane(rot, 0, 2, 0.5);
   rotatePlane(rot, 1, 2, -0.4);
 
+  if (shape.solid) {
+    const picture = portrait(shape.solid);
+    postMessage({ id: item.id, picture } satisfies Thumb, { transfer: [picture.buffer] });
+    return;
+  }
   if (shape.field) {
     const N = 72;
     const inside = FIELD_INSIDE[shape.field.key];
@@ -62,3 +68,40 @@ self.onmessage = (e: MessageEvent<string>) => {
   const out = lines.slice(0, k);
   postMessage({ id: item.id, lines: out } satisfies Thumb, { transfer: [out.buffer] });
 };
+
+/** A small ray-marched likeness of the slice at w = 0, seen from where the stage camera starts. */
+function portrait(solid: Everyday) {
+  const N = 80;
+  const out = new Uint8ClampedArray(N * N * 4);
+  const [cy, sy, cp, sp] = [Math.cos(0.55), Math.sin(0.55), Math.cos(0.28), Math.sin(0.28)];
+  const back = [sy * cp, sp, cy * cp];
+  const right = [cy, 0, -sy];
+  const up = [-sy * sp, cp, -cy * sp];
+  const R = solid.reach;
+  const at = (a: number, b: number, c: number): [number, number, number, number] => [0, 1, 2].map((k) => right[k] * a + up[k] * b + back[k] * c).concat(0) as [number, number, number, number];
+  /** March straight in and return the lit colour of the first thing met, if any. */
+  const look = (f: (p: [number, number, number, number]) => number, colour: (p: [number, number, number, number]) => string, x: number, y: number) => {
+    let depth = R;
+    let d = 1;
+    for (let n = 0; n < 60 && depth > -R && d > 0.004; n++) depth -= d = f(at(x, y, depth));
+    if (d > 0.02) return null;
+    const h = 0.01;
+    const g = [f(at(x + h, y, depth)), f(at(x, y + h, depth)), f(at(x, y, depth + h))].map((v) => v - d);
+    const lit = 0.62 + 0.5 * Math.max(0, (-0.5 * g[0] + 0.65 * g[1] + 0.57 * g[2]) / (Math.hypot(...g) || 1));
+    const hex = colour(at(x, y, depth));
+    return [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16) * lit);
+  };
+  for (let j = 0; j < N; j++)
+    for (let i = 0; i < N; i++) {
+      const x = (((i + 0.5) / N) * 2 - 1) * R;
+      const y = (1 - ((j + 0.5) / N) * 2) * R;
+      let c = look((p) => solid.distance(p), (p) => solid.colour(p), x, y);
+      let a = c ? 255 : 0;
+      if (solid.seeThrough) {
+        const film = look((p) => solid.toFilm(0, p), () => solid.filmColour(0), x, y);
+        if (film) [c, a] = [film.map((v, k) => (c ? 0.55 * c[k] + 0.45 * v : v)), Math.max(a, 170)];
+      }
+      if (c) out.set([...c, a], (j * N + i) * 4);
+    }
+  return out;
+}

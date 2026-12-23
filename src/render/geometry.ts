@@ -126,7 +126,10 @@ function faceBuffers(pos: Float32Array, tu: Float32Array, tv: Float32Array, cell
 }
 
 export function surfaceGeometry(s: NonNullable<Shape['surface']>) {
-  return faceBuffers(s.position, s.tangentU, s.tangentV, new Float32Array(s.position.length), s.tint, s.index);
+  // For these aCell has no cell to hold; its first number marks the vertices that uShift carries along.
+  const cell = new Float32Array(s.position.length);
+  for (const { firstVertex, vertices, moves } of s.sheets ?? []) if (moves) for (let i = 0; i < vertices; i++) cell[(firstVertex + i) * 4] = 1;
+  return faceBuffers(s.position, s.tangentU, s.tangentV, cell, s.tint, s.index);
 }
 
 export function polytopeEdges(p: Polytope, perCell: boolean) {

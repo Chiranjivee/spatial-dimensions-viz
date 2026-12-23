@@ -3,7 +3,7 @@ import './style.css';
 import { download, fileName, toObj } from './export';
 import { apply, orthonormalize, PLANES, rotateDirections, rotatePlane, scaleAxis, type Mat4, type Vec4 } from './math/mat4d';
 import { Engine, type Scene4 } from './render/engine';
-import { dualShape, ITEMS } from './shapes/catalog';
+import { defaultParams, dualShape, ITEMS } from './shapes/catalog';
 import type { Shape } from './shapes/types';
 import { fromLink, initialState, lookOf, startRotation, Store, toLink, type AppState } from './state';
 import { button, choice, h, slider } from './ui/dom';
@@ -25,7 +25,10 @@ const engine = new Engine(canvas);
 const title = h('h1');
 const about = h('p', { class: 'about' });
 const counts = h('dl');
-const label = h('header', { class: 'label' }, title, counts, about);
+const status = h('p', { class: 'status', 'aria-live': 'polite' });
+const storyButton = button('', tellStory);
+const story = h('div', { class: 'story' }, status, storyButton);
+const label = h('header', { class: 'label' }, title, counts, about, story);
 
 const cam = { yaw: linked?.cam?.[0] ?? 0.55, pitch: linked?.cam?.[1] ?? 0.28, dist: linked?.cam?.[2] ?? 5 };
 const camDrift = { yaw: 0, pitch: 0 };
@@ -150,7 +153,7 @@ const deck = h(
 
 // ─── Inversions, each played out over a moment ────────────────────────────
 
-interface Tween { t: number; length: number; step: (now: number, before: number) => void; end?: () => void }
+interface Tween { t: number; length: number; step: (now: number, before: number) => void; end?: () => void; story?: boolean }
 let tweens: Tween[] = [];
 const ease = (x: number) => (x < 0.5 ? 4 * x ** 3 : 1 - (-2 * x + 2) ** 3 / 2);
 const mirror = [1, 1, 1, 1];
@@ -166,6 +169,27 @@ function reflect(axis: number) {
 const halfTurn = (planes: number[]) =>
   tweens.push({ t: 0, length: 1.8, step: (now, before) => planes.forEach((i) => turn(i, (now - before) * Math.PI)) });
 
+/** Play an object's story, one stop after another, from wherever things are now. */
+function tellStory() {
+  const item = ITEMS.get(store.state.item)!;
+  if (!item.story || tweens.some((w) => w.story)) return;
+  blocked = '';
+  const legs = item.story.stops(store.state.params);
+  const leg = () => {
+    const to = legs.shift();
+    if (!to) return;
+    const from = store.state.params;
+    const far = Math.max(...Object.keys(to).map((k) => Math.abs(Number(to[k]) - Number(from[k]))));
+    tweens.push({
+      t: 0, length: 0.5 + 1.5 * far, story: true, end: leg,
+      step: (now) => store.set({ params: { ...store.state.params, ...Object.fromEntries(Object.keys(to).map((k) => [k, Number(from[k]) + (Number(to[k]) - Number(from[k])) * now])) } }),
+    });
+  };
+  leg();
+}
+/** Why the last change by hand stopped short, until the next one. */
+let blocked = '';
+
 function resetView() {
   const item = ITEMS.get(store.state.item)!;
   rot = startRotation(item);
@@ -175,7 +199,8 @@ function resetView() {
   rolled.fill(0);
   Object.assign(cam, { yaw: 0.55, pitch: 0.28, dist: 5 });
   placeCamera();
-  store.set({ slice: item.look?.slice ?? 0, invert: 0, shrink: 0 });
+  blocked = '';
+  store.set({ slice: item.look?.slice ?? 0, invert: 0, shrink: 0, ...(item.story && { params: defaultParams(item) }) });
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────
@@ -186,6 +211,7 @@ const lib = library((id) => {
   tweens = [];
   mirror.fill(1);
   coast.fill(0);
+  blocked = '';
   store.set(lookOf(item));
   openDrawer(null);
 });
@@ -201,8 +227,12 @@ const controls = panel(store, {
     dirty = true;
     canvas.toBlob((b) => b && download(`${fileName(shape!.name)}.png`, b));
   },
+  edited(why = '') {
+    tweens = tweens.filter((w) => !w.story);
+    blocked = why;
+  },
   model() {
-    if (shape!.field) return say('This solid is marched on the graphics card and has no mesh to save. Save an image instead');
+    if (shape!.field && !shape!.solid) return say('This solid is marched on the graphics card and has no mesh to save. Save an image instead');
     download(`${fileName(shape!.name)}.obj`, new Blob([toObj(shape!, scene(), engine.lastSlice)], { type: 'text/plain' }));
   },
   async link() {
@@ -276,7 +306,7 @@ function sync(s: AppState) {
   controls.sync(s, shape);
   drag.sync(s.drag);
   speed.sync(s.speed);
-  const slicing = s.view !== 'shadow' || !!shape?.field;
+  const slicing = s.view !== 'shadow' || (!!shape?.field && !shape.solid);
   axis.classList.toggle('slicing', slicing);
   axis.classList.toggle('coloured', s.colour === 'w');
   axis.hidden = !slicing && s.colour !== 'w';
@@ -286,6 +316,13 @@ function sync(s: AppState) {
   play.textContent = s.playing ? 'Pause' : 'Play';
   play.toggleAttribute('disabled', !spinning);
   syncSlice(s.slice);
+  const tale = ITEMS.get(s.item)!.story;
+  story.hidden = !tale;
+  if (tale) {
+    const line = blocked || tale.status(s.params, s.view);
+    if (status.textContent !== line) status.textContent = line;
+    storyButton.textContent = tale.button(s.params);
+  }
   dirty = true;
 }
 function syncSlice(v: number) {
@@ -385,14 +422,17 @@ function frame(time: number) {
     if (fast > patience && level < STEPS.length - 1) (level++, (fast = 0));
   }
   // Once things settle, draw one last frame at full resolution.
-  const want = dirty ? level : time - lastMove > 160 ? STEPS.length - 1 : shown;
+  // Marched solids get no edge smoothing from the hardware, so theirs is drawn oversize and shrunk.
+  const still = !dirty;
+  const settled = shape?.field ? STEPS.length : STEPS.length - 1;
+  const want = dirty ? level : time - lastMove > 160 ? settled : shown;
   if (width && height && (dirty || want !== shown)) {
     if (want !== shown) {
-      engine.setSize(width, height, Math.min(2, devicePixelRatio), STEPS[Math.max(0, want)]);
+      const dpr = Math.min(2, devicePixelRatio);
+      engine.setSize(width, height, dpr, want === STEPS.length ? 2 / dpr : STEPS[Math.max(0, want)]);
       shown = want;
       placeCamera();
     }
-    const still = !dirty;
     dirty = false;
     orthonormalize(rot);
     engine.render(scene(), still);

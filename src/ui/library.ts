@@ -49,6 +49,8 @@ export function library(pick: (id: string) => void) {
         g.stroke();
       }
       g.globalAlpha = 1;
+    } else if (t.picture) {
+      g.putImageData(new ImageData(t.picture, S, S), 0, 0);
     } else if (t.field) {
       const N = Math.sqrt(t.field.length);
       g.fillStyle = mid;

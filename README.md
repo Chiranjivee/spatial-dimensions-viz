@@ -18,6 +18,7 @@ It needs a browser with WebGL 2. Nothing is sent anywhere; imported models stay 
 | Group | Objects |
 | --- | --- |
 | Polytopes | 120-cell, 600-cell, 24-cell and every other uniform shape in their families (up to 14,400 corners), duoprisms, prisms, all ten regular star polytopes, snub 24-cell, grand antiprism, the E₈ root figure |
+| Everyday things in 4D | An apple you can bite, a doughnut, a mug of coffee and a rubber duck, in real colours. Also an ordinary 3D kidney, whose stone can be lifted out through w without cutting it |
 | Surfaces | Calabi–Yau section, Klein bottle, Lawson surfaces, Clifford torus, projective plane, Riemann surfaces, a knotted torus |
 | Curves and flows | Hopf fibration, torus knots, two hyperchaotic attractors |
 | Fractals and solids | Quaternion Julia sets, Juliabrot, hypersponge, polytope flakes, tiger, ditorus, 4D gyroid |
@@ -53,5 +54,10 @@ src/ui        controls
   stay interactive. `math/view4d.ts` mirrors that shader for slicing and export: change both together.
 - Glass faces use weighted order-independent blending, so nothing needs sorting.
 - Fractals and thick tori are distance functions, ray marched in their 3D slice. They have no projection and no mesh export.
+- Everyday things are distance functions too, but each is a list of simple parts that are round through w wherever the real
+  object is round. That list also runs on the CPU, which gives them a projection (seven nested sheets) and mesh export.
 
 To add an object, write a `build` function that returns a `Shape` and list it in `src/shapes/catalog.ts`.
+For another everyday thing, write its list of parts in `src/shapes/everyday.ts`; the shader is generated from it.
+A catalogue entry can also have a `limit` (what its settings may not do) and a `story` (a sequence to play from the stage),
+as the kidney stone does.

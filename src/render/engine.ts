@@ -2,10 +2,11 @@ import * as THREE from 'three';
 import { identity } from '../math/mat4d';
 import type { Projection, View4 } from '../math/view4d';
 import { FIELD_GLSL } from '../shapes/fields';
-import type { Shape } from '../shapes/types';
+import { THIN } from '../shapes/everyday';
+import type { Shape, SurfaceMesh } from '../shapes/types';
 import { ballGeometry, faceGeometry, polytopeEdges, surfaceGeometry, tubeGeometry } from './geometry';
 import { THEMES, wheelTexture, type ThemeName } from './palette';
-import { BALL_VERT, BLUR_FRAG, COMPOSITE_FRAG, FACE_FRAG, FACE_VERT, fieldFrag, SCREEN_VERT, SOLID_FRAG, TUBE_VERT } from './shaders';
+import { BALL_VERT, BLUR_FRAG, COMPOSITE_FRAG, faceFrag, FACE_VERT, fieldFrag, SCREEN_VERT, SOLID_FRAG, TUBE_VERT } from './shaders';
 import { Slicer } from './slicer';
 
 export interface Scene4 extends View4 {
@@ -28,6 +29,8 @@ const COLOUR = { w: 0, part: 1, fibre: 2 };
 const FLOOR_Y = -1.32;
 const FLOOR_SIZE = 3.4;
 const EDGE = 0.0125;
+/** Given to sheets that should not be drawn just now. */
+const HIDDEN = new THREE.MeshBasicMaterial({ visible: false });
 
 /** Meshes for one way of cutting the shape up: whole, or cell by cell. */
 interface Parts {
@@ -59,6 +62,8 @@ export class Engine {
   private cutEdges: THREE.Mesh;
   private cutPoints: THREE.Mesh;
   private field: THREE.Mesh | null = null;
+  private fieldCode = '';
+  private faceCode = '';
 
   private solidFace: THREE.ShaderMaterial;
   private glassFace: THREE.ShaderMaterial;
@@ -88,7 +93,7 @@ export class Engine {
     };
     this.own = {
       ...this.common, uRot: u(new THREE.Matrix4()), uProjection: u(1), uEye: u(2), uInvert: u(0), uInvertCentre: u(0), uShrink: u(0),
-      uRadius: u(0.01), uOpacity: u(0.2),
+      uRadius: u(0.01), uOpacity: u(0.2), uShift: u(new THREE.Vector4()),
     };
     // Slices arrive already rotated and inverted, so theirs stay neutral.
     this.flat = { ...this.own, uRot: u(new THREE.Matrix4()), uInvert: u(0), uShrink: u(0), uProjection: u(0), uOpacity: u(1), uRadius: u(0.01) };
@@ -110,13 +115,13 @@ export class Engine {
     };
     this.tubes = mesh(TUBE_VERT, SOLID_FRAG, this.own);
     this.balls = mesh(BALL_VERT, SOLID_FRAG, { ...this.own, uRadius: u(0.02) });
-    this.faces = mesh(FACE_VERT, FACE_FRAG, this.own);
+    this.faces = mesh(FACE_VERT, faceFrag(''), this.own);
     this.solidFace = this.faces.userData.lit;
-    this.cutFaces = mesh(FACE_VERT, FACE_FRAG, this.flat, { SLICE: 1 });
+    this.cutFaces = mesh(FACE_VERT, faceFrag(''), this.flat, { SLICE: 1 });
     this.cutEdges = mesh(TUBE_VERT, SOLID_FRAG, this.flat);
     this.cutPoints = mesh(BALL_VERT, SOLID_FRAG, { ...this.flat, uRadius: u(0.02) });
 
-    this.glassFace = material(FACE_VERT, FACE_FRAG, { ...this.own, tDepth: u(null), tSolid: u(null) }, {
+    this.glassFace = material(FACE_VERT, faceFrag(''), { ...this.own, tDepth: u(null), tSolid: u(null) }, {
       defines: { GLASS: 1 }, transparent: true, depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
       blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
     });
@@ -165,18 +170,29 @@ export class Engine {
   }
 
   setShape(shape: Shape) {
-    for (const parts of [this.whole, this.apart]) for (const g of Object.values(parts)) g?.dispose();
-    this.whole = {};
-    this.apart = {};
+    // When only an object's moving part has moved, uShift says where to, and its meshes still stand.
+    const same = !!shape.solid?.shift && shape.solid.glsl === this.shape?.solid?.glsl;
+    if (!same) {
+      for (const parts of [this.whole, this.apart]) for (const g of Object.values(parts)) g?.dispose();
+      this.whole = {};
+      this.apart = {};
+    }
     this.slicer = null;
     this.shape = shape;
-    if (this.field) {
+    const code = shape.solid?.glsl ?? (shape.field ? FIELD_GLSL[shape.field.key] : '');
+    // Compiling a marching shader is slow, so moving a slider only swaps the numbers.
+    if (this.field && code !== this.fieldCode) {
       this.world.remove(this.field);
       (this.field.userData.lit as THREE.Material).dispose();
       (this.field.userData.shadow as THREE.Material).dispose();
       this.field = null;
     }
-    if (shape.field) this.field = this.makeField(shape);
+    this.fieldCode = code;
+    if (shape.field) {
+      this.field ??= this.makeField(code, !!shape.solid);
+      this.fillField(shape);
+    }
+    this.wearSkin(shape);
 
     this.balls.geometry.dispose();
     this.balls.geometry = new THREE.BufferGeometry();
@@ -189,18 +205,40 @@ export class Engine {
     this.heavy = (p?.edges.length ?? shape.segments?.tint.length ?? 0) > 9000 || (shape.surface?.index.length ?? 0) > 400000;
   }
 
-  private makeField(shape: Shape) {
+  /** Give the glass and solid faces the object's own colours, or take them away again. */
+  private wearSkin(shape: Shape) {
+    const code = shape.solid?.glsl ?? '';
+    for (const m of [this.solidFace, this.glassFace]) {
+      if (shape.solid) {
+        m.uniforms.uS = { value: shape.solid.numbers };
+        m.uniforms.uScale = { value: fieldScale(shape) };
+      }
+      if (code !== this.faceCode) {
+        m.fragmentShader = faceFrag(code);
+        m.needsUpdate = true;
+      }
+    }
+    this.faceCode = code;
+  }
+
+  private fillField(shape: Shape) {
     const f = shape.field!;
-    const uF = [new THREE.Vector4(), new THREE.Vector4()];
-    uF.forEach((v, i) => v.fromArray([...f.uniforms, 0, 0, 0, 0, 0, 0, 0, 0], i * 4));
-    const scale = 1.3 / f.bound;
+    const u = (this.field!.userData.lit as THREE.ShaderMaterial).uniforms;
+    (u.uF.value as THREE.Vector4[]).forEach((v, i) => v.fromArray([...f.uniforms, 0, 0, 0, 0, 0, 0, 0, 0], i * 4));
+    u.uStep.value = f.step;
+    u.uScale.value = fieldScale(shape);
+    if (shape.solid) u.uS.value = shape.solid.numbers;
+  }
+
+  private makeField(code: string, skinned: boolean) {
     const uniforms: Uniforms = {
-      ...this.own, uF: { value: uF }, uSlice: { value: 0 }, uBound: { value: 1.3 }, uStep: { value: f.step }, uScale: { value: scale },
-      uUnproject: { value: new THREE.Matrix4() },
+      ...this.own, uF: { value: [new THREE.Vector4(), new THREE.Vector4()] }, uS: { value: null }, uSlice: { value: 0 }, uBound: { value: 1.3 },
+      uStep: { value: 1 }, uScale: { value: 1 }, uMag: { value: 1 }, uFilm: { value: 0.3 }, uUnproject: { value: new THREE.Matrix4() }, uClip: { value: new THREE.Matrix4() },
     };
     const make = (defines: Record<string, unknown>) =>
       new THREE.ShaderMaterial({
-        glslVersion: THREE.GLSL3, vertexShader: SCREEN_VERT, fragmentShader: fieldFrag(FIELD_GLSL[f.key]), uniforms, defines, depthTest: false, depthWrite: false,
+        glslVersion: THREE.GLSL3, vertexShader: SCREEN_VERT, fragmentShader: fieldFrag(code, skinned), uniforms, defines,
+        depthFunc: THREE.AlwaysDepth, depthWrite: true,
       });
     const lit = make({});
     const m = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), lit);
@@ -235,6 +273,14 @@ export class Engine {
     if (!parts.faces) {
       if (s.polytope?.faces.length) parts.faces = faceGeometry(s.polytope, perCell);
       else if (s.surface) parts.faces = surfaceGeometry(s.surface);
+      else if (s.solid) {
+        const mesh = s.solid.shells(fieldScale(s));
+        parts.faces = surfaceGeometry(mesh);
+        if (s.solid.seeThrough) {
+          for (const { start, count } of mesh.sheets!) parts.faces.addGroup(start, count, 0);
+          parts.faces.userData.sheets = mesh.sheets;
+        }
+      }
     }
     return parts.faces ?? null;
   }
@@ -283,7 +329,7 @@ export class Engine {
 
   private place(s: Scene4) {
     const shape = this.shape!;
-    const showWhole = !shape.field && s.view !== 'slice';
+    const showWhole = (!shape.field || !!shape.solid) && s.view !== 'slice';
     const curved = s.projection === 'stereographic' || s.invert > 0;
     const split = s.shrink > 0.001 && !!shape.polytope?.cells.length;
     this.own.uShrink.value = split ? s.shrink : 0;
@@ -301,6 +347,16 @@ export class Engine {
     const home = opaque ? this.world : this.sheets;
     this.faces.userData.lit = opaque ? this.solidFace : this.glassFace;
     this.faces.material = this.faces.userData.lit;
+    const scale = shape.solid ? fieldScale(shape) : 1;
+    const shift = (this.own.uShift.value as THREE.Vector4).fromArray(shape.solid?.shift ?? [0, 0, 0, 0]).multiplyScalar(scale);
+    const depths = (sheet?.userData.sheets as SurfaceMesh['sheets'])?.map((k) => k.w + (k.moves ? shift.w : 0));
+    if (depths) {
+      // A flat thing lying in our space is already drawn by the slice, so leave its sheet out.
+      const level = s.view === 'both' && Math.abs(s.rot[15]) > 0.9999;
+      const half = 2 * THIN * scale;
+      sheet!.groups.forEach((g, i) => (g.materialIndex = level && Math.abs(depths[i] * s.rot[15] - s.slice) < half ? 1 : 0));
+      this.faces.material = [this.faces.userData.lit, HIDDEN];
+    }
     if (this.faces.parent !== home) home.add(this.faces);
 
     const slicing = !shape.field && s.view !== 'shadow';
@@ -309,6 +365,9 @@ export class Engine {
     if (this.field) {
       const u = (this.field.userData.lit as THREE.ShaderMaterial).uniforms;
       u.uSlice.value = s.slice;
+      u.uMag.value = s.view === 'both' && s.projection === 'perspective' ? s.eye / Math.max(s.eye - s.slice, 0.04 * s.eye) : 1;
+      u.uFilm.value = s.opacity;
+      this.field.visible = !shape.solid || s.view !== 'shadow';
       u.uBound.value = 1.3 * (1 + 1.2 * s.invert);
     }
   }
@@ -404,6 +463,7 @@ export class Engine {
   private aim(field: THREE.Mesh, camera: THREE.Camera) {
     const u = (field.material as THREE.ShaderMaterial).uniforms;
     u.uUnproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+    u.uClip.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   }
 
   /** The 3D projection's own shadow: one more dimension down, onto the floor. */
@@ -411,6 +471,7 @@ export class Engine {
     const { gl } = this;
     const all = [this.tubes, this.balls, this.faces, this.cutFaces, this.cutEdges, this.cutPoints, ...(this.field ? [this.field] : [])];
     const hidden = all.filter((m) => !m.visible);
+    const worn = all.map((m) => m.material);
     for (const m of all) m.material = m.userData.shadow;
     this.balls.visible = false;
     if (this.heavy) this.faces.visible = false;
@@ -421,7 +482,7 @@ export class Engine {
     gl.clear();
     gl.render(this.world, this.shadowCamera);
     gl.render(this.sheets, this.shadowCamera);
-    for (const m of all) m.material = m.userData.lit;
+    all.forEach((m, i) => (m.material = worn[i]));
     if (!hidden.includes(this.balls)) this.balls.visible = true;
     if (!hidden.includes(this.faces)) this.faces.visible = true;
 
@@ -435,6 +496,9 @@ export class Engine {
     }
   }
 }
+
+/** Marched solids are scaled so that their bounding ball just fills the stage. */
+export const fieldScale = (s: Shape) => 1.3 / s.field!.bound;
 
 export const neutralView = (): Scene4 => ({
   rot: identity(), projection: 'perspective', eye: 2, invert: 0, invertCentre: 0.3, view: 'shadow', slice: 0, edges: true, corners: false,

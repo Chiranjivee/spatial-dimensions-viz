@@ -1,5 +1,6 @@
 import type { Projection } from '../math/view4d';
 import { diagramName, dual as dualOf, parseDiagram, wythoff } from './coxeter';
+import { everyday, KidneyStone, THIN, type Everyday } from './everyday';
 import { letterR, lift, parseModel, type Lift } from './import';
 import { e8, flake, grandAntiprism, snub24, STARS, starPolytope } from './special';
 import {
@@ -34,6 +35,10 @@ export interface Item {
   params?: ParamSpec[];
   look?: Look;
   build(p: Params): Shape;
+  /** Keep a change of settings within what is possible, saying why when something is in the way. */
+  limit?(from: Params, to: Params): { params: Params; blocked?: string };
+  /** A short sequence the viewer can play, with a line on the stage about where things stand. */
+  story?: { button(p: Params): string; stops(p: Params): Params[]; status(p: Params, view: string): string };
 }
 export interface Group {
   name: string;
@@ -66,6 +71,13 @@ export function dualShape(s: Shape): Shape | null {
 
 function fromSurface(name: string, b: Built, counts: Count[], fineness = 0.45): Shape {
   return { name, surface: b.surface, segments: b.segments, counts, fineness };
+}
+/** Everyday things keep a margin round them, so perspective has room to enlarge what is near in w. */
+function fromSolid(name: string, solid: Everyday, coversCentre: boolean, margin = 1.2): Shape {
+  return {
+    name, solid, counts: [{ label: 'dimensions', value: '4' }],
+    field: { key: 'everyday', uniforms: [], bound: solid.reach * margin, step: 0.9, coversCentre },
+  };
 }
 const patch = (b: Built): Count => ({ label: 'triangles', value: n(b.surface.index.length / 3) });
 
@@ -159,6 +171,77 @@ export const CATALOG: Group[] = [
         build() {
           const g = e8();
           return fromPolytope('E₈ root figure', { ...g, faces: [], cells: [], faceKind: [], cellKind: [] });
+        },
+      },
+    ],
+  },
+  {
+    name: 'Everyday things in 4D',
+    items: [
+      {
+        id: 'apple',
+        name: 'Apple',
+        about: 'An apple that is round in four directions, not three. Tip it over in yw and the stem leaves our space, until only a red ball is left.',
+        params: [{ key: 'bite', label: 'Bite', type: 'range', min: 0, max: 1, step: 0.01, value: 0.62, hint: 'Bite deep enough to reach the seeds' }],
+        look: { view: 'slice', colour: 'part', eye: 2.6, opacity: 0.2, spin: { yw: 1 } },
+        build: (p) => fromSolid('Apple', everyday.apple(num(p, 'bite')), true),
+      },
+      {
+        id: 'doughnut',
+        name: 'Doughnut',
+        about: 'Iced on top, with sprinkles you can only reach by turning it through w. Tipped over in yw, its hole closes into a hollow.',
+        look: { view: 'slice', colour: 'part', eye: 2.6, opacity: 0.2, spin: { yw: 1 } },
+        build: () => fromSolid('Doughnut', everyday.doughnut(), false),
+      },
+      {
+        id: 'mug',
+        name: 'Mug of coffee',
+        about: 'Turn it in xw: the handle leaves our space while the cup stays put. In 4D a loop is a poor handle, as a finger can slip off it sideways.',
+        params: [{ key: 'fill', label: 'Coffee', type: 'range', min: 0.02, max: 1, step: 0.01, value: 0.9 }],
+        look: { view: 'slice', colour: 'part', eye: 2.6, opacity: 0.2, spin: { xw: 1 }, turn: { yz: 24 } },
+        build: (p) => fromSolid('Mug of coffee', everyday.mug(num(p, 'fill')), true),
+      },
+      {
+        id: 'duck',
+        name: 'Rubber duck',
+        about: 'Move it along w and the eyes and beak go first, then the head, then the body. Our space only ever holds one slice of it.',
+        look: { view: 'slice', colour: 'part', eye: 2.6, opacity: 0.2, spin: { xw: 1 } },
+        build: () => fromSolid('Rubber duck', everyday.duck(), true),
+      },
+      {
+        id: 'stone',
+        name: 'Kidney stone',
+        about: 'An ordinary 3D kidney, with no thickness along w. Lift the stone a little way along w, carry it across and set it down outside.',
+        params: [
+          { key: 'lift', label: 'Lift along w', type: 'range', min: 0, max: 0.8, step: 0.01, value: 0 },
+          { key: 'across', label: 'Carry across', type: 'range', min: 0, max: 1, step: 0.01, value: 0, hint: 'Try this first without lifting' },
+        ],
+        look: { view: 'both', colour: 'part', eye: 2.6, opacity: 0.17, spin: {} },
+        build(p) {
+          const s = fromSolid('Kidney stone', everyday.kidney(num(p, 'lift'), num(p, 'across')), true, 1.02);
+          return { ...s, flat: true, counts: [{ label: 'dimensions', value: '3' }] };
+        },
+        limit(from, to) {
+          const at = (p: Params) => ({ lift: num(p, 'lift'), across: num(p, 'across') });
+          const r = KidneyStone.move(at(from), at(to));
+          if (!r.blocked) return { params: to };
+          return {
+            params: { ...to, lift: r.lift, across: r.across },
+            blocked: num(to, 'lift') < num(from, 'lift') ? 'There is something solid here in our space. Carry the stone further before setting it down.' : 'Blocked: the stone is against a wall. Lift it along w and the wall is no longer in the way.',
+          };
+        },
+        story: {
+          button: (p) => (num(p, 'across') < 0.5 ? 'Take the stone out' : 'Put it back'),
+          stops(p) {
+            const end = num(p, 'across') < 0.5 ? 1 : 0;
+            const legs: Params[] = [{ lift: 0.5 }, { across: end }, { lift: 0 }];
+            return legs;
+          },
+          status(p, view) {
+            const away = num(p, 'lift') > THIN;
+            if (away) return view === 'slice' ? 'The stone has left our space, so there is nothing of it to see.' : 'The stone is out of our space. No wall can touch it.';
+            return num(p, 'across') < 0.5 ? 'The stone is in our space, inside the kidney.' : 'The stone is back in our space, outside the kidney. Nothing was cut.';
+          },
         },
       },
     ],
@@ -318,7 +401,7 @@ export const CATALOG: Group[] = [
         build: (p) => ({
           name: 'Quaternion Julia set',
           counts: [{ label: 'dimensions', value: '4' }],
-          field: { key: 'julia', uniforms: [num(p, 'c1'), num(p, 'c2'), num(p, 'c3'), num(p, 'c4')], bound: 1.5, step: 0.9 },
+          field: { key: 'julia', uniforms: [num(p, 'c1'), num(p, 'c2'), num(p, 'c3'), num(p, 'c4')], bound: 1.5, step: 0.9, coversCentre: true },
         }),
       },
       {
@@ -329,7 +412,7 @@ export const CATALOG: Group[] = [
         build: () => ({
           name: 'Juliabrot',
           counts: [{ label: 'dimensions', value: '4' }],
-          field: { key: 'juliabrot', uniforms: [], bound: 2.05, step: 0.75 },
+          field: { key: 'juliabrot', uniforms: [], bound: 2.05, step: 0.75, coversCentre: true },
         }),
       },
       {
@@ -418,7 +501,7 @@ export const CATALOG: Group[] = [
         build: (p) => ({
           name: '4D gyroid ball',
           counts: [{ label: 'dimensions', value: '4' }],
-          field: { key: 'gyroid', uniforms: [num(p, 'f'), num(p, 't')], bound: 1.02, step: 0.8 },
+          field: { key: 'gyroid', uniforms: [num(p, 'f'), num(p, 't')], bound: 1.02, step: 0.8, coversCentre: true },
         }),
       },
     ],

@@ -71,6 +71,9 @@ body {
 .label dd { margin: 0; font-weight: 650; }
 .label dt { color: var(--soft); font-size: 14px; }
 .about { margin: 8px 0 0; max-width: 290px; color: var(--soft); font-size: 14px; text-wrap: pretty; }
+.story { margin-top: 12px; max-width: 290px; }
+.status { margin: 0 0 8px; font-weight: 600; font-size: 15px; text-wrap: pretty; }
+.story button { pointer-events: auto; text-shadow: none; }
 .toast {
   position: absolute; left: 50%; bottom: 16px; translate: -50% 12px; margin: 0; padding: 9px 14px; max-width: calc(100% - 32px);
   background: var(--text); color: var(--ground); opacity: 0; transition: opacity 0.2s, translate 0.2s; pointer-events: none;
@@ -133,6 +136,7 @@ button:disabled { opacity: 0.42; cursor: default; border-color: var(--line) !imp
 .note { margin: 0 0 8px; }
 .hand { margin: 8px 0 0; color: var(--text); font-weight: 600; }
 .hand:empty { display: none; }
+.pair ~ .note { margin-top: 8px; }
 .error { margin: 8px 0 0; color: var(--ana-text); font-size: 14px; }
 .error:empty { display: none; }
 

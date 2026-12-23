@@ -140,13 +140,14 @@ export const SOLID_FRAG = /* glsl */ `
 export const FACE_VERT = /* glsl */ `
   in vec4 aPos, aTu, aTv, aCell;
   in vec3 aTint;
+  uniform vec4 uShift;
   ${TRANSFORM}
   out vec3 vN, vP;
   out float vW, vKeep;
   out vec2 vPart;
   out vec4 vBody;
   void main() {
-    vec4 body = mix(aPos, aCell, uShrink);
+    vec4 body = mix(aPos, aCell, uShrink) + uShift * aCell.x;
     vec4 q = toView4(body);
     vec4 P = toView3(q);
     #ifdef SLICE
@@ -167,7 +168,8 @@ export const FACE_VERT = /* glsl */ `
   }
 `;
 
-export const FACE_FRAG = /* glsl */ `
+/** `skin` is GLSL giving an object its own colours, or empty. */
+export const faceFrag = (skin: string) => /* glsl */ `
   layout(location = 0) out vec4 outColour;
   #ifdef GLASS
     layout(location = 1) out vec4 outWeight;
@@ -180,6 +182,8 @@ export const FACE_FRAG = /* glsl */ `
   in vec4 vBody;
   uniform float uOpacity;
   ${SHADE}
+  ${skin && `uniform float uScale;
+${skin}`}
   vec2 fib(vec4 p) { float a = atan(p.y, p.x) - atan(p.w, p.z); return vec2(cos(a), sin(a)); }
   void main() {
     if (vKeep < 0.0) discard;
@@ -202,7 +206,14 @@ export const FACE_FRAG = /* glsl */ `
     #ifdef SHADOW
       outColour = vec4(vec3(0.0), uOpacity * fade);
     #else
-      vec3 c = light(paint(vW, vPart, fib(vBody)), N, V, 1.0);
+      vec3 base = ${skin ? 'uColour == 1 ? skin(vBody / uScale) : ' : ''}paint(vW, vPart, fib(vBody));
+      #ifdef FILMS
+        // Flat 3D things: films keep their own tint, and whatever leaves our space takes the colour of its direction.
+        if (vPart.x < 0.5) base = filmColour(int(vPart.y + 0.5));
+        else a = max(a, 0.82);
+        base = mix(base, vBody.w > 0.0 ? uAna : uKata, 0.8 * smoothstep(0.05, 0.3, abs(vBody.w)));
+      #endif
+      vec3 c = light(base, N, V, 1.0);
       #ifdef GLASS
         a *= fade;
         // Order-independent blending: nearer sheets weigh more in the average.
@@ -221,12 +232,13 @@ export const SCREEN_VERT = /* glsl */ `
   void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }
 `;
 
-/** Marches rays through the slice w = uSlice of a 4D solid. */
-export const fieldFrag = (de: string) => /* glsl */ `
+/** Marches rays through the slice w = uSlice of a 4D solid. `skinned`: `de` also defines skin(). */
+export const fieldFrag = (de: string, skinned: boolean) => /* glsl */ `
   layout(location = 0) out vec4 outColour;
   in vec2 vUv;
-  uniform mat4 uRot, uUnproject;
-  uniform float uInvert, uInvertCentre, uSlice, uBound, uStep, uScale;
+  uniform mat4 uRot, uUnproject, uClip;
+  // uMag: how much a perspective projection enlarges things at this depth in w.
+  uniform float uInvert, uInvertCentre, uSlice, uBound, uStep, uScale, uMag, uFilm;
   uniform vec4 uF[2];
   ${SHADE}
   ${de}
@@ -246,18 +258,32 @@ export const fieldFrag = (de: string) => /* glsl */ `
     return transpose(uRot) * q / uScale;
   }
   float map(vec4 q, out float trap) {
-    vec4 p = pull(q);
+    vec4 p = pull(vec4(q.xyz / uMag, q.w));
     float s = spread;
-    return de(p, trap) * uScale / s;
+    return de(p, trap) * uScale * uMag / s;
   }
   float map3(vec3 p) { float t; return map(vec4(p, uSlice), t); }
+  #ifdef FILMS
+    void filmsAt(vec3 p, out float f[FILMS]) {
+      vec4 q = pull(vec4(p / uMag, uSlice));
+      float s = uScale * uMag / spread;
+      films(q, f);
+      for (int j = 0; j < FILMS; j++) f[j] *= s;
+    }
+    vec3 filmNormal(vec3 p, int j) {
+      vec2 e = vec2(1.0, -1.0) * 0.002;
+      float a[FILMS], b[FILMS], c[FILMS], d[FILMS];
+      filmsAt(p + e.xyy, a); filmsAt(p + e.yyx, b); filmsAt(p + e.yxy, c); filmsAt(p + e.xxx, d);
+      return normalize(e.xyy * a[j] + e.yyx * b[j] + e.yxy * c[j] + e.xxx * d[j] + 1e-9);
+    }
+  #endif
   void main() {
     vec4 n4 = uUnproject * vec4(vUv * 2.0 - 1.0, -1.0, 1.0);
     vec4 f4 = uUnproject * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
     vec3 o = n4.xyz / n4.w;
     vec3 dir = f4.xyz / f4.w - o;
     dir = normalize(dir);
-    float b = dot(o, dir), h = b * b - dot(o, o) + uBound * uBound;
+    float b = dot(o, dir), h = b * b - dot(o, o) + uBound * uBound * uMag * uMag;
     if (h < 0.0) discard;
     h = sqrt(h);
     float t = max(0.0, -b - h), end = -b + h;
@@ -269,15 +295,53 @@ export const fieldFrag = (de: string) => /* glsl */ `
     #else
       const int STEPS = 220;
     #endif
+    // What the see-through skins in front add up to, and how much still shows through them.
+    vec3 veil = vec3(0.0);
+    float clear = 1.0;
+    #ifdef FILMS
+      float f[FILMS], was[FILMS], stride = 0.0;
+      filmsAt(o + dir * t, was);
+    #endif
     for (int i = 0; i < STEPS; i++) {
       vec3 p = o + dir * t;
       float d = map(vec4(p, uSlice), trap);
       eps = 0.00045 * (1.0 + t);
+      #ifdef FILMS
+        filmsAt(p, f);
+        for (int j = 0; j < FILMS; j++) {
+          if (f[j] * was[j] < 0.0) {
+            #ifdef SHADOW
+              clear *= 0.8;
+            #else
+              // Light it where it was crossed, not where this step happened to land.
+              vec3 n = filmNormal(p - dir * stride * f[j] / (f[j] - was[j]), j);
+              if (dot(n, dir) > 0.0) n = -n;
+              float a = 1.0 - pow(1.0 - min(uFilm, 0.98), 1.0 / max(-dot(n, dir), 0.14));
+              veil += clear * a * light(filmColour(j), n, -dir, 1.0);
+              clear *= 1.0 - a;
+            #endif
+          }
+          was[j] = f[j];
+        }
+      #endif
       if (d < eps) { hit = true; break; }
+      #ifdef FILMS
+        for (int j = 0; j < FILMS; j++) d = min(d, max(abs(f[j]), 0.004));
+        stride = d * uStep;
+      #endif
       t += d * uStep;
       if (t > end) break;
     }
-    if (!hit) discard;
+    if (!hit) {
+      if (clear > 0.995) discard;
+      #ifdef SHADOW
+        outColour = vec4(0.0, 0.0, 0.0, 1.0 - clear);
+      #else
+        outColour = vec4(veil, 1.0 - clear);
+        gl_FragDepth = 1.0;
+      #endif
+      return;
+    }
     #ifdef SHADOW
       outColour = vec4(0.0, 0.0, 0.0, 1.0);
     #else
@@ -287,7 +351,7 @@ export const fieldFrag = (de: string) => /* glsl */ `
       if (!(dot(N, N) > 0.5)) N = -dir;
       // How far the solid's 4D surface leans towards ana or kata here.
       float u1, u2, g = 0.004;
-      float dw = map(vec4(p, uSlice + g), u1) - map(vec4(p, uSlice - g), u2);
+      float dw = (map(vec4(p, uSlice + g), u1) - map(vec4(p, uSlice - g), u2)) / uMag;
       float d3 = length(vec3(map3(p + vec3(g, 0, 0)) - map3(p - vec3(g, 0, 0)), map3(p + vec3(0, g, 0)) - map3(p - vec3(0, g, 0)), map3(p + vec3(0, 0, g)) - map3(p - vec3(0, 0, g))));
       float lean = dw / max(length(vec2(dw, d3)), 1e-6);
       float ao = 0.0, k = 1.0;
@@ -299,7 +363,10 @@ export const fieldFrag = (de: string) => /* glsl */ `
       ao = clamp(1.0 - 2.4 * ao, 0.0, 1.0);
       float turn = 6.2831853 * trap;
       vec3 base = paint(lean, vec2(cos(turn), sin(turn)), vec2(cos(turn), sin(turn)));
-      outColour = vec4(light(base, N, -dir, ao), 1.0);
+      ${skinned ? 'if (uColour == 1) base = skin(pull(vec4(p / uMag, uSlice)));' : ''}
+      outColour = vec4(veil + clear * light(base, N, -dir, ao), 1.0);
+      vec4 clip = uClip * vec4(p, 1.0);
+      gl_FragDepth = 0.5 + 0.5 * clip.z / clip.w;
     #endif
   }
 `;
