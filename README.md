@@ -4,12 +4,16 @@ A viewer for four-dimensional objects. Turn them through the fourth dimension, i
 happens to their 3D projection. *Ana* and *kata* are Charles Howard Hinton's words for the two directions along the
 fourth axis, w.
 
+**[Try it in your browser](https://chiranjivee.github.io/spatial-dimensions-viz/)**
+
 ```
 npm install
 npm run dev      # http://localhost:5173
 npm test         # geometry checked against published counts
 npm run build    # static site in dist/
 ```
+
+Every push to `main` is tested, built and published to the page above.
 
 It needs a browser with WebGL 2. Nothing is sent anywhere; imported models stay in the page.
 
